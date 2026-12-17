@@ -1,0 +1,13 @@
+# Dependencies & build artifacts
+frontend/node_modules/
+frontend/dist/
+backend/kafkapulse-server
+
+# Environment & secrets
+.env
+.env.local
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
