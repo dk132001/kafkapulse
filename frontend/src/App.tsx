@@ -1,3 +1,4 @@
+import { pinsEnabled, TopicPin, useTopicPins } from "./features/topicPins";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -170,6 +171,8 @@ export default function App() {
     !authCfg?.authEnabled ||
     principal?.effectiveRole === "operator" ||
     principal?.effectiveRole === "admin";
+  const pins = useTopicPins(clusters, principal);
+  const pinnedTopics = pinsEnabled ? topics.filter(t => pins.names.has(t.name)) : [];
   const canAdmin = !authCfg?.authEnabled || principal?.effectiveRole === "admin";
 
   const refreshAll = async () => {
@@ -439,6 +442,7 @@ export default function App() {
         schemaRegistryUrl: newClusterSR.trim() || undefined,
         kafkaConnectUrl: newClusterConnect.trim() || undefined,
       });
+      pins.clear();
       setClusterModalOpen(false);
       setSelectedTopic("");
       await refreshAll();
@@ -631,7 +635,7 @@ export default function App() {
                   </span>
                 </div>
                 <button
-                  onClick={() => logoutKeycloak(authCfg ?? undefined)}
+                  onClick={() => { pins.clear(); logoutKeycloak(authCfg ?? undefined); }}
                   className="btn-secondary flex h-9 w-9 items-center justify-center"
                   title="Sign out"
                   aria-label="Sign out"
@@ -914,9 +918,23 @@ export default function App() {
                   </button>
                 </div>
                 <div className="flex-1 divide-y divide-[var(--color-rule)] overflow-y-auto">
+                  {pinnedTopics.length > 0 && (
+                    <section aria-label="Pinned topics" className="py-2">
+                      <h3 className="px-4 pb-1 text-xs text-[var(--color-muted)]">Pinned this session</h3>
+                      {pinnedTopics.map(t => (
+                        <button
+                          key={t.name}
+                          onClick={() => setSelectedTopic(t.name)}
+                          className="font-measured block w-full truncate px-4 py-2 text-left text-[13px] text-[var(--color-accent)] hover:bg-[var(--color-paper-3)]"
+                        >
+                          {t.name}
+                        </button>
+                      ))}
+                    </section>
+                  )}
                   {topics.map((t) => {
                     const selected = selectedTopic === t.name;
-                    return (
+                    const topicButton = (
                       <button
                         key={t.name}
                         onClick={() => setSelectedTopic(t.name)}
@@ -934,6 +952,12 @@ export default function App() {
                         </span>
                       </button>
                     );
+                    return pinsEnabled ? (
+                      <div className="flex" key={t.name}>
+                        {topicButton}
+                        <TopicPin name={t.name} pins={pins} />
+                      </div>
+                    ) : topicButton;
                   })}
                   {topics.length === 0 && (
                     <div className="p-4 text-[13px] text-[var(--color-muted)]">
@@ -1679,7 +1703,7 @@ export default function App() {
                           <>
                             <button
                               onClick={() =>
-                                void api.switchCluster(c).then(() => refreshAll())
+                                void api.switchCluster(c).then(() => { pins.clear(); return refreshAll(); })
                               }
                               disabled={!canAdmin}
                               title={canAdmin ? "Switch cluster" : "Admin role required"}
