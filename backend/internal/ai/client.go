@@ -220,8 +220,18 @@ func buildHeuristicInsight(req InsightRequest, llmErr error) string {
 			req.Overview.ClusterName, len(req.Overview.Brokers), req.Overview.TopicCount, req.Overview.PartitionCount)
 	}
 
+	if len(req.Topics) > 0 {
+		var totalMsgs int64
+		for _, t := range req.Topics {
+			totalMsgs += t.MessageCount
+		}
+		fmt.Fprintf(&b, "- **Topic Volume:** %d user topic(s) holding ~%d total message(s).\n", len(req.Topics), totalMsgs)
+	}
+
 	if req.Overview.UnderReplicatedCount > 0 {
 		fmt.Fprintf(&b, "- **Warning:** %d partition(s) are under-replicated. Check broker disk/network health.\n", req.Overview.UnderReplicatedCount)
+	} else if req.Overview.Connected {
+		b.WriteString("- **Replication Health:** All partitions have synchronized ISRs (0 under-replicated).\n")
 	}
 
 	var lagged []string

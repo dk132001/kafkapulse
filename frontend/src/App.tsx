@@ -4,6 +4,8 @@ import {
   ChevronDown,
   ChevronRight,
   Command,
+  Lock,
+  LogOut,
   Play,
   Plus,
   Radio,
@@ -11,15 +13,31 @@ import {
   RotateCcw,
   Search,
   Send,
+  Shield,
   Square,
   Trash2,
   X,
 } from "lucide-react";
-import { api } from "./api";
+import { api, buildTailUrl, setAuthConfigCache } from "./api";
+import {
+  getValidAccessToken,
+  handleOidcCallback,
+  logoutKeycloak,
+  startKeycloakLogin,
+} from "./auth";
 import { LiveTopology } from "./components/LiveTopology";
+import { BackpressureGauge, SparklineChart } from "./components/BentoMetrics";
+import { MetricsAlertsTab } from "./components/MetricsAlertsTab";
 import { AnimatedNumber, PartitionMatrix } from "./components/MotionPrimitives";
+import {
+  LivePulseBadge,
+  SegmentedControl,
+  SpotlightBentoTile,
+} from "./components/VectorPrimitives";
 import type {
   ACLSummary,
+  AuditEntry,
+  AuthConfig,
   ClusterOverview,
   ClusterProfile,
   ConsumerGroupSummary,
@@ -27,11 +45,13 @@ import type {
   InsightResponse,
   MCPTool,
   MessageRecord,
+  MetricsResponse,
+  Principal,
   TopicDetail,
   TopicSummary,
 } from "./types";
 
-type Tab = "overview" | "topics" | "consumers" | "ecosystem" | "ai";
+type Tab = "overview" | "metrics" | "topics" | "consumers" | "ecosystem" | "ai";
 type MsgFormat = "json" | "raw" | "hex";
 
 function formatPayload(value: string, mode: MsgFormat): string {
@@ -77,6 +97,11 @@ export default function App() {
     connectors: Record<string, unknown>;
   }>({ configured: false, connectors: {} });
   const [mcpInfo, setMcpInfo] = useState<{ readOnly: boolean; tools: MCPTool[] } | null>(null);
+  const [authCfg, setAuthCfg] = useState<AuthConfig | null>(null);
+  const [principal, setPrincipal] = useState<Principal | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
+  const [metrics, setMetrics] = useState<MetricsResponse | null>(null);
 
   const [selectedTopic, setSelectedTopic] = useState<string>("");
   const [topicDetail, setTopicDetail] = useState<TopicDetail | null>(null);
@@ -101,10 +126,22 @@ export default function App() {
   const [clusterModalOpen, setClusterModalOpen] = useState(false);
   const [newClusterName, setNewClusterName] = useState("staging-kafka");
   const [newClusterBrokers, setNewClusterBrokers] = useState("localhost:9092");
-  const [newClusterProto, setNewClusterProto] = useState<"PLAINTEXT" | "SSL" | "SASL_PLAINTEXT" | "SASL_SSL">("PLAINTEXT");
-  const [newClusterMech, setNewClusterMech] = useState<"PLAIN" | "SCRAM-SHA-256" | "SCRAM-SHA-512">("PLAIN");
+  const [newClusterProto, setNewClusterProto] = useState<
+    "PLAINTEXT" | "SSL" | "SASL_PLAINTEXT" | "SASL_SSL"
+  >("PLAINTEXT");
+  const [newClusterMech, setNewClusterMech] = useState<
+    "PLAIN" | "SCRAM-SHA-256" | "SCRAM-SHA-512" | "AWS_MSK_IAM" | "OAUTHBEARER"
+  >("PLAIN");
   const [newClusterUser, setNewClusterUser] = useState("");
   const [newClusterPass, setNewClusterPass] = useState("");
+  const [newClusterAwsRegion, setNewClusterAwsRegion] = useState("us-east-1");
+  const [newClusterAwsProfile, setNewClusterAwsProfile] = useState("");
+  const [newClusterAwsRoleArn, setNewClusterAwsRoleArn] = useState("");
+  const [newClusterOAuthTokenUrl, setNewClusterOAuthTokenUrl] = useState("");
+  const [newClusterOAuthClientId, setNewClusterOAuthClientId] = useState("");
+  const [newClusterOAuthClientSecret, setNewClusterOAuthClientSecret] = useState("");
+  const [newClusterOAuthScope, setNewClusterOAuthScope] = useState("");
+  const [newClusterOAuthStaticToken, setNewClusterOAuthStaticToken] = useState("");
   const [newClusterSR, setNewClusterSR] = useState("");
   const [newClusterConnect, setNewClusterConnect] = useState("");
   const [diagResults, setDiagResults] = useState<DiagnosticResult[]>([]);
@@ -129,29 +166,48 @@ export default function App() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiResponse, setAiResponse] = useState<InsightResponse | null>(null);
 
+  const canOperate =
+    !authCfg?.authEnabled ||
+    principal?.effectiveRole === "operator" ||
+    principal?.effectiveRole === "admin";
+  const canAdmin = !authCfg?.authEnabled || principal?.effectiveRole === "admin";
+
   const refreshAll = async () => {
     setLoading(true);
     setError(null);
     try {
-      const [ov, cl, tp, cg, aclRes, srRes, connRes, mcp] = await Promise.all([
-        api.overview(),
-        api.listClusters().catch(() => [] as ClusterProfile[]),
-        api.listTopics(false),
-        api.consumerGroups().catch(() => [] as ConsumerGroupSummary[]),
-        api.listACLs().catch(() => [] as ACLSummary[]),
-        api.listSchemas().catch(() => ({ configured: false, subjects: [] as string[] })),
-        api.listConnectors().catch(() => ({ configured: false, connectors: {} })),
-        api.mcpTools().catch(() => null),
-      ]);
+      const [ov, cl, tp, cg, aclRes, srRes, connRes, mcp, auditRes, metricsRes] =
+        await Promise.all([
+          api.overview(),
+          api.listClusters().catch(() => [] as ClusterProfile[]),
+          api.listTopics(false),
+          api.consumerGroups().catch(() => [] as ConsumerGroupSummary[]),
+          api.listACLs().catch(() => [] as ACLSummary[]),
+          api.listSchemas().catch(() => ({ configured: false, subjects: [] as string[] })),
+          api.listConnectors().catch(() => ({ configured: false, connectors: {} })),
+          api.mcpTools().catch(() => null),
+          api.auditLog(50).catch(() => [] as AuditEntry[]),
+          api.metrics().catch(() => null),
+        ]);
       setOverview(ov);
-      setClusters(cl);
-      setTopics(tp);
-      setGroups(cg);
-      setAcls(aclRes);
-      setSchemas(srRes);
-      setConnectors(connRes);
+      setClusters(Array.isArray(cl) ? cl : []);
+      setTopics(Array.isArray(tp) ? tp : []);
+      setGroups(Array.isArray(cg) ? cg : []);
+      setAcls(Array.isArray(aclRes) ? aclRes : []);
+      setSchemas(
+        srRes && Array.isArray(srRes.subjects)
+          ? srRes
+          : { configured: Boolean(srRes?.configured), subjects: [] }
+      );
+      setConnectors(
+        connRes && connRes.connectors
+          ? connRes
+          : { configured: Boolean(connRes?.configured), connectors: {} }
+      );
       setMcpInfo(mcp);
-      if (!selectedTopic && tp.length > 0) {
+      setAuditEntries(Array.isArray(auditRes) ? auditRes : []);
+      if (metricsRes) setMetrics(metricsRes);
+      if (!selectedTopic && Array.isArray(tp) && tp.length > 0) {
         setSelectedTopic(tp[0].name);
       }
     } catch (e) {
@@ -166,7 +222,32 @@ export default function App() {
   };
 
   useEffect(() => {
-    void refreshAll();
+    void (async () => {
+      try {
+        const cfg = await api.authConfig();
+        setAuthCfg(cfg);
+        setAuthConfigCache(cfg);
+        if (cfg.authEnabled) {
+          await handleOidcCallback(cfg);
+          const tok = await getValidAccessToken(cfg);
+          if (!tok) {
+            setAuthReady(true);
+            return;
+          }
+        }
+        const me = await api.authMe();
+        setPrincipal(me);
+        setAuthReady(true);
+        await refreshAll();
+      } catch (e) {
+        setAuthReady(true);
+        setError(
+          e instanceof Error
+            ? e.message
+            : "Backend unreachable on :8080. Start Docker Compose or the Go server."
+        );
+      }
+    })();
   }, []);
 
   useEffect(() => {
@@ -212,15 +293,14 @@ export default function App() {
     setTailing(false);
   };
 
-  const toggleTail = () => {
+  const toggleTail = async () => {
     if (tailing) {
       stopTail();
       return;
     }
     if (!selectedTopic) return;
-    const es = new EventSource(
-      `/api/topics/${encodeURIComponent(selectedTopic)}/tail`
-    );
+    const url = await buildTailUrl(selectedTopic);
+    const es = new EventSource(url);
     es.onmessage = (evt) => {
       try {
         const rec = JSON.parse(evt.data) as MessageRecord;
@@ -347,6 +427,14 @@ export default function App() {
           saslMechanism: newClusterMech,
           username: newClusterUser.trim() || undefined,
           password: newClusterPass || undefined,
+          awsRegion: newClusterAwsRegion.trim() || undefined,
+          awsProfile: newClusterAwsProfile.trim() || undefined,
+          awsRoleArn: newClusterAwsRoleArn.trim() || undefined,
+          oauthTokenUrl: newClusterOAuthTokenUrl.trim() || undefined,
+          oauthClientId: newClusterOAuthClientId.trim() || undefined,
+          oauthClientSecret: newClusterOAuthClientSecret || undefined,
+          oauthScope: newClusterOAuthScope.trim() || undefined,
+          oauthStaticToken: newClusterOAuthStaticToken.trim() || undefined,
         },
         schemaRegistryUrl: newClusterSR.trim() || undefined,
         kafkaConnectUrl: newClusterConnect.trim() || undefined,
@@ -356,6 +444,16 @@ export default function App() {
       await refreshAll();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Cluster switch failed");
+    }
+  };
+
+  const handleDeleteCluster = async (id: string) => {
+    if (!window.confirm("Remove this saved cluster profile?")) return;
+    try {
+      const updated = await api.deleteCluster(id);
+      setClusters(updated);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Delete cluster failed");
     }
   };
 
@@ -387,13 +485,60 @@ export default function App() {
     return topics.filter((t) => t.name.toLowerCase().includes(q)).slice(0, 8);
   }, [topics, cmdQuery]);
 
+  useEffect(() => {
+    if (!principal) return;
+    const timer = window.setInterval(() => {
+      void api.metrics().then((m) => setMetrics(m)).catch(() => {});
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [principal]);
+
   const navItems: { id: Tab; label: string; count?: number }[] = [
     { id: "overview", label: "Overview" },
+    { id: "metrics", label: "Metrics & Alerts" },
     { id: "topics", label: "Topics", count: topics.length },
     { id: "consumers", label: "Consumer groups", count: groups.length },
     { id: "ecosystem", label: "Schemas & ACLs" },
     { id: "ai", label: "AI & MCP" },
   ];
+
+  if (authReady && authCfg?.authEnabled && !principal) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--color-paper)] p-5 text-[var(--color-ink)]">
+        <div className="surface-panel w-full max-w-md space-y-4 p-6">
+          <div className="flex items-center gap-2.5 text-[var(--color-accent)]">
+            <Shield className="h-5 w-5" />
+            <span className="text-[12px] font-medium uppercase tracking-wider">
+              Keycloak OIDC / PKCE
+            </span>
+          </div>
+          <h1 className="text-[22px] font-medium text-[var(--color-ink)]">
+            Sign in to KafkaPulse
+          </h1>
+          <p className="text-[14px] text-[var(--color-muted)]">
+            Authentication is enforced on this cluster console. Sign in with your Keycloak account to access telemetry, streams, and MCP tools according to your RBAC role.
+          </p>
+          {error && (
+            <div className="rounded-[var(--radius-control)] border border-[var(--color-bad)] bg-[var(--color-bad-soft)] px-3 py-2 text-[13px] text-[var(--color-bad)]">
+              {error}
+            </div>
+          )}
+          <div className="flex items-center justify-between pt-2">
+            <span className="font-measured text-[12px] text-[var(--color-muted)]">
+              {authCfg.clientId}
+            </span>
+            <button
+              onClick={() => void startKeycloakLogin(authCfg)}
+              className="btn-primary flex h-9 items-center gap-2 px-4 text-[13px]"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              Sign in with Keycloak
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-[var(--color-paper)] text-[var(--color-ink)]">
@@ -405,31 +550,34 @@ export default function App() {
               KafkaPulse
             </span>
 
-            <nav className="flex items-center gap-1" aria-label="Primary">
+            <nav
+              className="flex items-center gap-0.5 rounded-full border border-[var(--color-rule)] bg-[var(--color-paper-3)] p-1"
+              aria-label="Primary"
+            >
               {navItems.map((item) => {
                 const active = tab === item.id;
                 return (
                   <button
                     key={item.id}
                     onClick={() => setTab(item.id)}
-                    className={`relative flex h-14 items-center gap-2 px-3 text-[14px] font-medium transition-colors ${
+                    className={`relative z-10 flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors ${
                       active
                         ? "text-[var(--color-ink)]"
                         : "text-[var(--color-muted)] hover:text-[var(--color-ink-2)]"
                     }`}
                   >
-                    <span>{item.label}</span>
-                    {item.count !== undefined && (
-                      <span className="font-measured rounded-[var(--radius-chip)] bg-[var(--color-paper-3)] px-1.5 py-0.5 text-[11px] text-[var(--color-cool)]">
-                        {item.count}
-                      </span>
-                    )}
                     {active && (
                       <motion.span
-                        layoutId="tab-underline"
-                        transition={{ duration: 0.18, ease: "easeOut" }}
-                        className="absolute inset-x-2 bottom-0 h-0.5 bg-[var(--color-accent)]"
+                        layoutId="tab-pill"
+                        transition={{ type: "spring", stiffness: 460, damping: 34 }}
+                        className="absolute inset-0 -z-10 rounded-full border border-[var(--color-rule-2)] bg-[var(--color-paper-2)]"
                       />
+                    )}
+                    <span>{item.label}</span>
+                    {item.count !== undefined && (
+                      <span className="font-measured rounded-full bg-[var(--color-paper-3)] px-1.5 py-0.5 text-[10px] text-[var(--color-cool)]">
+                        {item.count}
+                      </span>
                     )}
                   </button>
                 );
@@ -454,10 +602,13 @@ export default function App() {
                 setDiagResults([]);
                 setClusterModalOpen(true);
               }}
-              className="btn-secondary font-measured hidden h-9 items-center px-3 text-[12px] text-[var(--color-cool)] md:inline-flex"
+              className="hidden items-center md:inline-flex"
               title="Switch cluster or run broker network diagnostics"
             >
-              {overview?.clusterName || "local-kraft"}
+              <LivePulseBadge
+                connected={Boolean(overview?.connected)}
+                label={overview?.clusterName || "local-kraft"}
+              />
             </button>
 
             <button
@@ -470,6 +621,25 @@ export default function App() {
                 className={`h-3.5 w-3.5 ${loading ? "animate-spin text-[var(--color-accent)]" : ""}`}
               />
             </button>
+
+            {principal?.authEnabled && (
+              <div className="flex items-center gap-1.5 pl-1">
+                <div className="surface-well flex h-9 items-center gap-2 px-2.5 text-[12px]">
+                  <span className="text-[var(--color-ink)]">{principal.username}</span>
+                  <span className="font-measured rounded-[var(--radius-chip)] bg-[var(--color-accent-soft)] px-1.5 py-0.5 text-[11px] uppercase text-[var(--color-accent)]">
+                    {principal.effectiveRole || "none"}
+                  </span>
+                </div>
+                <button
+                  onClick={() => logoutKeycloak(authCfg ?? undefined)}
+                  className="btn-secondary flex h-9 w-9 items-center justify-center"
+                  title="Sign out"
+                  aria-label="Sign out"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </header>
@@ -537,33 +707,84 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="surface-panel grid grid-cols-1 divide-y divide-[var(--color-rule)] sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4">
-                <ReadingCell
-                  label="Brokers online"
-                  value={overview?.brokers?.length ?? 0}
-                  unit={`Controller ${overview?.controllerId ?? "-"}`}
-                />
-                <ReadingCell
-                  label="User topics"
-                  value={overview?.topicCount ?? 0}
-                  unit={`${overview?.partitionCount ?? 0} partitions`}
-                />
-                <ReadingCell
-                  label="Total consumer lag"
-                  value={overview?.totalConsumerLag ?? 0}
-                  unit={`${overview?.consumerGroupCount ?? 0} consumer groups`}
-                  deviation={(overview?.totalConsumerLag ?? 0) > 1000}
-                />
-                <ReadingCell
-                  label="Under-replicated partitions"
-                  value={overview?.underReplicatedCount ?? 0}
-                  unit={
-                    (overview?.underReplicatedCount ?? 0) === 0
-                      ? "All ISRs synchronized"
-                      : "Replication lag detected"
-                  }
-                  deviation={(overview?.underReplicatedCount ?? 0) > 0}
-                />
+              {/* Asymmetrical Bento Overview Grid */}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+                <SpotlightBentoTile
+                  className={`${
+                    metrics?.latest?.backpressureStatus === "critical"
+                      ? "bento-tile-bad"
+                      : metrics?.latest?.backpressureStatus === "elevated"
+                      ? "bento-tile-accent"
+                      : "bento-tile"
+                  } flex flex-col justify-between p-5 lg:row-span-2`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[13px] font-medium text-[var(--color-muted)]">
+                      Backpressure index
+                    </span>
+                    <button
+                      onClick={() => setTab("metrics")}
+                      className="text-[11px] text-[var(--color-cool)] hover:underline"
+                    >
+                      Alerts &rarr;
+                    </button>
+                  </div>
+                  <div className="my-3">
+                    <BackpressureGauge
+                      score={metrics?.latest?.backpressureScore ?? 0}
+                      status={metrics?.latest?.backpressureStatus ?? "nominal"}
+                      lagDelta={metrics?.latest?.lagDeltaPerSec ?? 0}
+                    />
+                  </div>
+                  <div className="flex justify-between border-t border-[var(--color-rule)] pt-2.5 font-measured text-[11px] text-[var(--color-muted)]">
+                    <span>RTT {metrics?.latest?.brokerLatencyMs ?? 0} ms</span>
+                    <span>skew {metrics?.latest?.partitionSkewRatio ?? 0}x</span>
+                  </div>
+                </SpotlightBentoTile>
+
+                <SpotlightBentoTile className="bento-tile p-4">
+                  <ReadingCell
+                    label="Brokers online"
+                    value={overview?.brokers?.length ?? 0}
+                    unit={`Controller ${overview?.controllerId ?? "-"}`}
+                  />
+                </SpotlightBentoTile>
+                <SpotlightBentoTile className="bento-tile p-4">
+                  <ReadingCell
+                    label="User topics"
+                    value={overview?.topicCount ?? 0}
+                    unit={`${overview?.partitionCount ?? 0} partitions`}
+                  />
+                </SpotlightBentoTile>
+                <SpotlightBentoTile className="bento-tile p-4">
+                  <ReadingCell
+                    label="Total consumer lag"
+                    value={overview?.totalConsumerLag ?? 0}
+                    unit={`${overview?.consumerGroupCount ?? 0} consumer groups`}
+                    deviation={(overview?.totalConsumerLag ?? 0) > 1000}
+                  />
+                </SpotlightBentoTile>
+
+                <SpotlightBentoTile className="bento-tile-cool p-5 lg:col-span-2">
+                  <SparklineChart
+                    label="Consumer lag trend (5m)"
+                    values={(metrics?.history ?? []).map((p) => p.totalConsumerLag)}
+                    color="var(--color-accent)"
+                    height={76}
+                  />
+                </SpotlightBentoTile>
+                <SpotlightBentoTile className="bento-tile p-4">
+                  <ReadingCell
+                    label="Under-replicated partitions"
+                    value={overview?.underReplicatedCount ?? 0}
+                    unit={
+                      (overview?.underReplicatedCount ?? 0) === 0
+                        ? "All ISRs synchronized"
+                        : "Replication lag detected"
+                    }
+                    deviation={(overview?.underReplicatedCount ?? 0) > 0}
+                  />
+                </SpotlightBentoTile>
               </div>
 
               <LiveTopology
@@ -651,6 +872,23 @@ export default function App() {
             </motion.div>
           )}
 
+          {tab === "metrics" && (
+            <motion.div
+              key="metrics"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+            >
+              <MetricsAlertsTab
+                metrics={metrics}
+                canOperate={canOperate}
+                canAdmin={canAdmin}
+                onError={(msg) => setError(msg)}
+              />
+            </motion.div>
+          )}
+
           {tab === "topics" && (
             <motion.div
               key="topics"
@@ -668,7 +906,9 @@ export default function App() {
                   </span>
                   <button
                     onClick={() => setCreateTopicOpen(true)}
-                    className="btn-secondary flex h-8 items-center gap-1 px-2.5 text-[12px]"
+                    disabled={!canAdmin}
+                    title={canAdmin ? "Create topic" : "Admin role required"}
+                    className="btn-secondary flex h-8 items-center gap-1 px-2.5 text-[12px] disabled:opacity-40"
                   >
                     <Plus className="h-3.5 w-3.5" /> New
                   </button>
@@ -717,21 +957,16 @@ export default function App() {
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <div className="flex overflow-hidden rounded-[var(--radius-control)] border border-[var(--color-rule-2)] bg-[var(--color-paper-3)] text-[12px]">
-                          {(["json", "raw", "hex"] as MsgFormat[]).map((fmt) => (
-                            <button
-                              key={fmt}
-                              onClick={() => setMsgFormat(fmt)}
-                              className={`px-2.5 py-1.5 font-medium uppercase transition-colors ${
-                                msgFormat === fmt
-                                  ? "bg-[var(--color-paper-2)] text-[var(--color-cool)]"
-                                  : "text-[var(--color-muted)] hover:text-[var(--color-ink)]"
-                              }`}
-                            >
-                              {fmt}
-                            </button>
-                          ))}
-                        </div>
+                        <SegmentedControl
+                          layoutGroup="msg-format-pill"
+                          value={msgFormat}
+                          onChange={(fmt) => setMsgFormat(fmt)}
+                          options={[
+                            { id: "json", label: "json" },
+                            { id: "raw", label: "raw" },
+                            { id: "hex", label: "hex" },
+                          ]}
+                        />
                         <div className="relative">
                           <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--color-muted)]" />
                           <input
@@ -742,7 +977,7 @@ export default function App() {
                           />
                         </div>
                         <button
-                          onClick={toggleTail}
+                          onClick={() => void toggleTail()}
                           className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-[13px]"
                           style={
                             tailing
@@ -766,15 +1001,18 @@ export default function App() {
                         </button>
                         <button
                           onClick={() => setProduceOpen(true)}
-                          className="btn-primary flex h-9 items-center gap-1.5 px-3.5 text-[13px]"
+                          disabled={!canOperate}
+                          title={canOperate ? "Produce event" : "Operator role required"}
+                          className="btn-primary flex h-9 items-center gap-1.5 px-3.5 text-[13px] disabled:opacity-40"
                         >
                           <Send className="h-3.5 w-3.5" /> Produce
                         </button>
                         <button
                           onClick={() => void handleDeleteTopic(selectedTopic)}
-                          className="btn-secondary flex h-9 w-9 items-center justify-center text-[var(--color-bad)]"
-                          title="Delete topic"
+                          disabled={!canAdmin}
+                          title={canAdmin ? "Delete topic" : "Admin role required"}
                           aria-label="Delete topic"
+                          className="btn-secondary flex h-9 w-9 items-center justify-center text-[var(--color-bad)] disabled:opacity-40"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -905,15 +1143,18 @@ export default function App() {
                                       topic: groupTopics[0],
                                     })
                                   }
-                                  className="btn-secondary flex h-8 items-center gap-1 px-2.5 text-[12px]"
+                                  disabled={!canOperate}
+                                  title={canOperate ? "Reset offsets" : "Operator role required"}
+                                  className="btn-secondary flex h-8 items-center gap-1 px-2.5 text-[12px] disabled:opacity-40"
                                 >
                                   <RotateCcw className="h-3 w-3" /> Reset offsets
                                 </button>
                               )}
                               <button
                                 onClick={() => void handleDeleteGroup(g.groupId)}
-                                className="btn-secondary flex h-8 w-8 items-center justify-center text-[var(--color-bad)]"
-                                title="Delete consumer group"
+                                disabled={!canAdmin}
+                                className="btn-secondary flex h-8 w-8 items-center justify-center text-[var(--color-bad)] disabled:opacity-40"
+                                title={canAdmin ? "Delete consumer group" : "Admin role required"}
                                 aria-label="Delete consumer group"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -1062,7 +1303,9 @@ export default function App() {
                           </span>
                           <button
                             onClick={() => void api.restartConnector(name)}
-                            className="btn-secondary h-8 px-2.5 text-[12px]"
+                            disabled={!canOperate}
+                            title={canOperate ? "Restart connector" : "Operator role required"}
+                            className="btn-secondary h-8 px-2.5 text-[12px] disabled:opacity-40"
                           >
                             Restart
                           </button>
@@ -1128,6 +1371,69 @@ export default function App() {
                   </div>
                 )}
               </section>
+              {/* Audit Log */}
+              {canAdmin && (
+                <section className="surface-panel overflow-hidden">
+                  <div className="flex items-center justify-between border-b border-[var(--color-rule)] px-4 py-3">
+                    <h2 className="text-[15px] font-medium text-[var(--color-ink)]">
+                      Audit log
+                    </h2>
+                    <span className="font-measured text-[12px] text-[var(--color-muted)]">
+                      {auditEntries.length} recent events
+                    </span>
+                  </div>
+                  {auditEntries.length > 0 ? (
+                    <table className="w-full text-left text-[12px]">
+                      <thead className="border-b border-[var(--color-rule)] bg-[var(--color-paper-3)] text-[var(--color-muted)]">
+                        <tr>
+                          <th className="px-4 py-2 font-medium">Time</th>
+                          <th className="px-4 py-2 font-medium">Actor</th>
+                          <th className="px-4 py-2 font-medium">Role</th>
+                          <th className="px-4 py-2 font-medium">Source</th>
+                          <th className="px-4 py-2 font-medium">Action</th>
+                          <th className="px-4 py-2 font-medium text-right">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--color-rule)] font-measured">
+                        {auditEntries.map((e, idx) => (
+                          <tr key={`${e.timestamp}-${idx}`}>
+                            <td className="px-4 py-2 text-[var(--color-muted)]">
+                              {new Date(e.timestamp).toLocaleTimeString()}
+                            </td>
+                            <td className="px-4 py-2 text-[var(--color-ink)]">
+                              {e.actor}
+                            </td>
+                            <td className="px-4 py-2 text-[var(--color-accent)]">
+                              {e.role}
+                            </td>
+                            <td className="px-4 py-2 text-[var(--color-cool)]">
+                              {e.source}
+                            </td>
+                            <td className="px-4 py-2 text-[var(--color-ink-2)]">
+                              {e.action} ({e.method} {e.path})
+                            </td>
+                            <td
+                              className="px-4 py-2 text-right"
+                              style={{
+                                color:
+                                  e.status >= 400
+                                    ? "var(--color-bad)"
+                                    : "var(--color-ok)",
+                              }}
+                            >
+                              {e.status}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <div className="p-4 text-[13px] text-[var(--color-muted)]">
+                      No mutating REST or MCP actions recorded yet.
+                    </div>
+                  )}
+                </section>
+              )}
             </motion.div>
           )}
 
@@ -1262,7 +1568,10 @@ export default function App() {
                   <X className="h-4 w-4 text-[var(--color-muted)]" />
                 </button>
               </div>
-              <div className="max-h-72 divide-y divide-[var(--color-rule)] overflow-y-auto">
+              <div className="max-h-80 divide-y divide-[var(--color-rule)] overflow-y-auto">
+                <div className="px-4 py-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--color-muted)]">
+                  Topics
+                </div>
                 {cmdMatches.map((t) => (
                   <button
                     key={t.name}
@@ -1282,10 +1591,34 @@ export default function App() {
                   </button>
                 ))}
                 {cmdMatches.length === 0 && (
-                  <div className="p-4 text-center text-[13px] text-[var(--color-muted)]">
+                  <div className="p-3 text-center text-[12px] text-[var(--color-muted)]">
                     No matching topics
                   </div>
                 )}
+                <div className="px-4 py-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--color-muted)]">
+                  Quick actions
+                </div>
+                {[
+                  { label: "Open Metrics & Alerts", action: () => setTab("metrics") },
+                  { label: "Open Clusters & diagnostics", action: () => { setDiagResults([]); setClusterModalOpen(true); } },
+                  { label: "Open Schemas & ACLs", action: () => setTab("ecosystem") },
+                  { label: "Run AI health check", action: () => { setTab("ai"); void handleAskAI(); } },
+                  { label: "Refresh cluster telemetry", action: () => { void refreshAll(); } },
+                ].map((act) => (
+                  <button
+                    key={act.label}
+                    onClick={() => {
+                      act.action();
+                      setCmdOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between px-4 py-2 text-left text-[13px] text-[var(--color-ink-2)] hover:bg-[var(--color-paper-3)]"
+                  >
+                    <span>{act.label}</span>
+                    <span className="font-measured text-[11px] text-[var(--color-accent)]">
+                      action
+                    </span>
+                  </button>
+                ))}
               </div>
             </motion.div>
           </div>
@@ -1317,28 +1650,55 @@ export default function App() {
                   {clusters.map((c) => (
                     <div
                       key={c.id}
-                      className="flex items-center justify-between px-3 py-2 text-[12px]"
+                      className="flex items-center justify-between gap-2 px-3 py-2 text-[12px]"
                     >
-                      <div>
-                        <div className="font-medium text-[var(--color-ink)]">
-                          {c.name}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 font-medium text-[var(--color-ink)]">
+                          <span className="truncate">{c.name}</span>
+                          {c.security?.saslMechanism && (
+                            <span className="font-measured rounded-[var(--radius-chip)] bg-[var(--color-paper-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-cool)]">
+                              {c.security.saslMechanism}
+                            </span>
+                          )}
+                          {c.security?.hasCredentials && (
+                            <span className="rounded-[var(--radius-chip)] bg-[var(--color-ok-soft)] px-1.5 py-0.5 text-[10px] text-[var(--color-ok)]">
+                              Saved creds
+                            </span>
+                          )}
                         </div>
-                        <div className="font-measured text-[var(--color-muted)]">
+                        <div className="font-measured truncate text-[var(--color-muted)]">
                           {c.brokers.join(", ")}
                         </div>
                       </div>
-                      {c.active ? (
-                        <span className="rounded-[var(--radius-chip)] bg-[var(--color-ok-soft)] px-2 py-0.5 text-[var(--color-ok)]">
-                          Active
-                        </span>
-                      ) : (
-                        <button
-                          onClick={() => void api.switchCluster(c).then(() => refreshAll())}
-                          className="btn-secondary h-7 px-2.5 text-[12px]"
-                        >
-                          Switch
-                        </button>
-                      )}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {c.active ? (
+                          <span className="rounded-[var(--radius-chip)] bg-[var(--color-ok-soft)] px-2 py-0.5 text-[var(--color-ok)]">
+                            Active
+                          </span>
+                        ) : (
+                          <>
+                            <button
+                              onClick={() =>
+                                void api.switchCluster(c).then(() => refreshAll())
+                              }
+                              disabled={!canAdmin}
+                              title={canAdmin ? "Switch cluster" : "Admin role required"}
+                              className="btn-secondary h-7 px-2.5 text-[12px] disabled:opacity-40"
+                            >
+                              Switch
+                            </button>
+                            <button
+                              onClick={() => void handleDeleteCluster(c.id)}
+                              disabled={!canAdmin}
+                              title={canAdmin ? "Remove saved cluster" : "Admin role required"}
+                              aria-label={`Remove ${c.name}`}
+                              className="btn-secondary flex h-7 w-7 items-center justify-center text-[var(--color-bad)] disabled:opacity-40"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1377,7 +1737,12 @@ export default function App() {
                       value={newClusterMech}
                       onChange={(e) =>
                         setNewClusterMech(
-                          e.target.value as "PLAIN" | "SCRAM-SHA-256" | "SCRAM-SHA-512"
+                          e.target.value as
+                            | "PLAIN"
+                            | "SCRAM-SHA-256"
+                            | "SCRAM-SHA-512"
+                            | "AWS_MSK_IAM"
+                            | "OAUTHBEARER"
                         )
                       }
                       className="surface-well h-9 px-3 text-[12px]"
@@ -1385,26 +1750,93 @@ export default function App() {
                       <option value="PLAIN">PLAIN</option>
                       <option value="SCRAM-SHA-256">SCRAM-SHA-256</option>
                       <option value="SCRAM-SHA-512">SCRAM-SHA-512</option>
+                      <option value="AWS_MSK_IAM">AWS_MSK_IAM</option>
+                      <option value="OAUTHBEARER">OAUTHBEARER</option>
                     </select>
                   )}
                 </div>
-                {(newClusterProto === "SASL_PLAINTEXT" || newClusterProto === "SASL_SSL") && (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <input
-                      value={newClusterUser}
-                      onChange={(e) => setNewClusterUser(e.target.value)}
-                      placeholder="SASL username / API key"
-                      className="surface-well font-measured h-9 px-3 text-[12px]"
-                    />
-                    <input
-                      type="password"
-                      value={newClusterPass}
-                      onChange={(e) => setNewClusterPass(e.target.value)}
-                      placeholder="SASL password / API secret"
-                      className="surface-well font-measured h-9 px-3 text-[12px]"
-                    />
-                  </div>
-                )}
+                {(newClusterProto === "SASL_PLAINTEXT" || newClusterProto === "SASL_SSL") &&
+                  (newClusterMech === "PLAIN" ||
+                    newClusterMech === "SCRAM-SHA-256" ||
+                    newClusterMech === "SCRAM-SHA-512") && (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <input
+                        value={newClusterUser}
+                        onChange={(e) => setNewClusterUser(e.target.value)}
+                        placeholder="SASL username / API key"
+                        className="surface-well font-measured h-9 px-3 text-[12px]"
+                      />
+                      <input
+                        type="password"
+                        value={newClusterPass}
+                        onChange={(e) => setNewClusterPass(e.target.value)}
+                        placeholder="SASL password / API secret"
+                        className="surface-well font-measured h-9 px-3 text-[12px]"
+                      />
+                    </div>
+                  )}
+                {(newClusterProto === "SASL_PLAINTEXT" || newClusterProto === "SASL_SSL") &&
+                  newClusterMech === "AWS_MSK_IAM" && (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <input
+                        value={newClusterAwsRegion}
+                        onChange={(e) => setNewClusterAwsRegion(e.target.value)}
+                        placeholder="AWS Region (e.g. us-east-1)"
+                        className="surface-well font-measured h-9 px-3 text-[12px]"
+                      />
+                      <input
+                        value={newClusterAwsProfile}
+                        onChange={(e) => setNewClusterAwsProfile(e.target.value)}
+                        placeholder="AWS Profile (optional)"
+                        className="surface-well font-measured h-9 px-3 text-[12px]"
+                      />
+                      <input
+                        value={newClusterAwsRoleArn}
+                        onChange={(e) => setNewClusterAwsRoleArn(e.target.value)}
+                        placeholder="Assume Role ARN (optional)"
+                        className="surface-well font-measured h-9 px-3 text-[12px]"
+                      />
+                    </div>
+                  )}
+                {(newClusterProto === "SASL_PLAINTEXT" || newClusterProto === "SASL_SSL") &&
+                  newClusterMech === "OAUTHBEARER" && (
+                    <div className="space-y-2">
+                      <input
+                        value={newClusterOAuthTokenUrl}
+                        onChange={(e) => setNewClusterOAuthTokenUrl(e.target.value)}
+                        placeholder="OIDC Token URL (e.g. http://keycloak:8080/realms/kafkapulse/protocol/openid-connect/token)"
+                        className="surface-well font-measured h-9 w-full px-3 text-[12px]"
+                      />
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        <input
+                          value={newClusterOAuthClientId}
+                          onChange={(e) => setNewClusterOAuthClientId(e.target.value)}
+                          placeholder="Client ID"
+                          className="surface-well font-measured h-9 px-3 text-[12px]"
+                        />
+                        <input
+                          type="password"
+                          value={newClusterOAuthClientSecret}
+                          onChange={(e) => setNewClusterOAuthClientSecret(e.target.value)}
+                          placeholder="Client Secret"
+                          className="surface-well font-measured h-9 px-3 text-[12px]"
+                        />
+                        <input
+                          value={newClusterOAuthScope}
+                          onChange={(e) => setNewClusterOAuthScope(e.target.value)}
+                          placeholder="Scope (optional)"
+                          className="surface-well font-measured h-9 px-3 text-[12px]"
+                        />
+                      </div>
+                      <input
+                        type="password"
+                        value={newClusterOAuthStaticToken}
+                        onChange={(e) => setNewClusterOAuthStaticToken(e.target.value)}
+                        placeholder="Or static OAuth bearer token (optional)"
+                        className="surface-well font-measured h-9 w-full px-3 text-[12px]"
+                      />
+                    </div>
+                  )}
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <input
                     value={newClusterSR}
@@ -1445,13 +1877,17 @@ export default function App() {
                 <div className="flex justify-end gap-2 pt-1">
                   <button
                     onClick={() => void handleTestBrokers()}
-                    className="btn-secondary h-9 px-3"
+                    disabled={!canOperate}
+                    title={canOperate ? "Test TCP reachability" : "Operator role required"}
+                    className="btn-secondary h-9 px-3 disabled:opacity-40"
                   >
                     Test TCP
                   </button>
                   <button
                     onClick={() => void handleSwitchOrAddCluster()}
-                    className="btn-primary h-9 px-4"
+                    disabled={!canAdmin}
+                    title={canAdmin ? "Connect and switch cluster" : "Admin role required"}
+                    className="btn-primary h-9 px-4 disabled:opacity-40"
                   >
                     Connect &amp; switch
                   </button>

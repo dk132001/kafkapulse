@@ -38,6 +38,12 @@ func (s *Service) SetEcosystemURLs(schemaRegistry, kafkaConnect string) {
 	}
 }
 
+func (s *Service) ActiveClusterName() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.clusterName
+}
+
 func (s *Service) EcosystemURLs() (string, string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -50,6 +56,7 @@ func (s *Service) ListClusters() []ClusterProfile {
 	out := make([]ClusterProfile, len(s.profiles))
 	for i, p := range s.profiles {
 		p.Active = p.ID == s.activeID
+		p.Security = p.Security.Redacted()
 		out[i] = p
 	}
 	return out
@@ -66,6 +73,16 @@ func (s *Service) AddOrSwitchCluster(profile ClusterProfile) error {
 		profile.Name = profile.ID
 	}
 
+	s.mu.RLock()
+	for _, existing := range s.profiles {
+		if existing.ID == profile.ID {
+			profile.Security = mergeSecrets(profile.Security, existing.Security)
+			break
+		}
+	}
+	store := s.store
+	s.mu.RUnlock()
+
 	opts, err := buildKgoOpts(profile.Brokers, profile.Security)
 	if err != nil {
 		return fmt.Errorf("configure cluster %q: %w", profile.Name, err)
@@ -76,8 +93,6 @@ func (s *Service) AddOrSwitchCluster(profile ClusterProfile) error {
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if s.client != nil {
 		s.client.Close()
 	}
@@ -103,6 +118,52 @@ func (s *Service) AddOrSwitchCluster(profile ClusterProfile) error {
 	if !found {
 		profile.Active = true
 		s.profiles = append(s.profiles, profile)
+	}
+	snapshot := make([]ClusterProfile, len(s.profiles))
+	copy(snapshot, s.profiles)
+	activeID := s.activeID
+	s.mu.Unlock()
+
+	if store != nil {
+		if err := store.Save(activeID, snapshot); err != nil {
+			return fmt.Errorf("persist cluster profiles: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) DeleteCluster(id string) error {
+	if id == "" {
+		return fmt.Errorf("cluster id is required")
+	}
+
+	s.mu.Lock()
+	if id == s.activeID {
+		s.mu.Unlock()
+		return fmt.Errorf("cannot delete the active cluster; switch to another cluster first")
+	}
+	idx := -1
+	for i, p := range s.profiles {
+		if p.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		s.mu.Unlock()
+		return fmt.Errorf("cluster %q not found", id)
+	}
+	s.profiles = append(s.profiles[:idx], s.profiles[idx+1:]...)
+	snapshot := make([]ClusterProfile, len(s.profiles))
+	copy(snapshot, s.profiles)
+	activeID := s.activeID
+	store := s.store
+	s.mu.Unlock()
+
+	if store != nil {
+		if err := store.Save(activeID, snapshot); err != nil {
+			return fmt.Errorf("persist cluster profiles: %w", err)
+		}
 	}
 	return nil
 }
@@ -234,7 +295,7 @@ func (s *Service) ListACLs(ctx context.Context) ([]ACLSummary, error) {
 		return nil, err
 	}
 
-	var out []ACLSummary
+	out := []ACLSummary{}
 	for _, r := range res {
 		if r.Err != nil {
 			continue

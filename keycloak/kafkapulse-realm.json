@@ -1,0 +1,62 @@
+{
+  "realm": "kafkapulse",
+  "enabled": true,
+  "sslRequired": "none",
+  "roles": {
+    "realm": [
+      { "name": "viewer", "description": "Read-only Kafka cluster telemetry and topic browsing" },
+      { "name": "operator", "description": "Produce messages, reset offsets, restart connectors" },
+      { "name": "admin", "description": "Manage clusters, topics, consumer groups, and audit logs" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "kafkapulse-ui",
+      "name": "KafkaPulse Web Console",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": [
+        "http://localhost:5173/*",
+        "http://127.0.0.1:5173/*"
+      ],
+      "webOrigins": [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "viewer",
+      "enabled": true,
+      "email": "viewer@kafkapulse.local",
+      "firstName": "Read",
+      "lastName": "Viewer",
+      "credentials": [{ "type": "password", "value": "viewer", "temporary": false }],
+      "realmRoles": ["viewer"]
+    },
+    {
+      "username": "operator",
+      "enabled": true,
+      "email": "operator@kafkapulse.local",
+      "firstName": "Stream",
+      "lastName": "Operator",
+      "credentials": [{ "type": "password", "value": "operator", "temporary": false }],
+      "realmRoles": ["operator"]
+    },
+    {
+      "username": "admin",
+      "enabled": true,
+      "email": "admin@kafkapulse.local",
+      "firstName": "Cluster",
+      "lastName": "Admin",
+      "credentials": [{ "type": "password", "value": "admin", "temporary": false }],
+      "realmRoles": ["admin"]
+    }
+  ]
+}

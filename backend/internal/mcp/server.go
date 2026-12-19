@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/kafkapulse/backend/internal/auth"
 	"github.com/kafkapulse/backend/internal/config"
 	"github.com/kafkapulse/backend/internal/kafka"
 )
@@ -12,6 +13,7 @@ import (
 type Server struct {
 	cfg   config.Config
 	kafka *kafka.Service
+	audit *auth.AuditLogger
 }
 
 type RPCRequest struct {
@@ -39,8 +41,8 @@ type ToolDefinition struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-func NewServer(cfg config.Config, k *kafka.Service) *Server {
-	return &Server{cfg: cfg, kafka: k}
+func NewServer(cfg config.Config, k *kafka.Service, audit *auth.AuditLogger) *Server {
+	return &Server{cfg: cfg, kafka: k, audit: audit}
 }
 
 func (s *Server) Handle(ctx context.Context, req RPCRequest) RPCResponse {
@@ -79,6 +81,27 @@ func (s *Server) Handle(ctx context.Context, req RPCRequest) RPCResponse {
 			return errResp(req.ID, -32602, "invalid params: "+err.Error())
 		}
 		out, err := s.callTool(ctx, params.Name, params.Arguments)
+		if s.audit != nil {
+			actor := "local-operator"
+			role := auth.RoleAdmin
+			if p, ok := auth.PrincipalFromContext(ctx); ok {
+				actor = p.Username
+				role = p.EffectiveRole
+			}
+			status := 200
+			if err != nil {
+				status = 403
+			}
+			s.audit.Record(auth.AuditEntry{
+				Actor:  actor,
+				Role:   role,
+				Method: "RPC",
+				Path:   "/mcp",
+				Action: "mcp:" + params.Name,
+				Status: status,
+				Source: "mcp",
+			})
+		}
 		if err != nil {
 			return errResp(req.ID, -32000, err.Error())
 		}
@@ -189,6 +212,9 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	case "get_consumer_lag":
 		return s.kafka.ListConsumerGroups(ctx)
 	case "produce_message":
+		if p, ok := auth.PrincipalFromContext(ctx); ok && p.AuthEnabled && !auth.HasRole(p.EffectiveRole, auth.RoleOperator) {
+			return nil, fmt.Errorf("insufficient role %q: operator role required to produce messages", p.EffectiveRole)
+		}
 		if s.cfg.MCPReadOnly {
 			return nil, fmt.Errorf("MCP server is in read-only mode (MCP_READ_ONLY=true)")
 		}

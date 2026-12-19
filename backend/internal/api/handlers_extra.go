@@ -6,12 +6,40 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
+	"github.com/kafkapulse/backend/internal/auth"
 	"github.com/kafkapulse/backend/internal/kafka"
 )
 
 var proxyClient = &http.Client{Timeout: 8 * time.Second}
+
+func (s *Server) handleAuthConfig(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authEnabled": s.cfg.AuthEnabled,
+		"issuerUrl":   s.cfg.KeycloakIssuerURL,
+		"clientId":    s.cfg.KeycloakClientID,
+	})
+}
+
+func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, fmt.Errorf("unauthenticated"))
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) handleAuditLog(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if s.audit == nil {
+		writeJSON(w, http.StatusOK, []auth.AuditEntry{})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.audit.Recent(limit))
+}
 
 func (s *Server) handleListClusters(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.kafka.ListClusters())
@@ -25,6 +53,15 @@ func (s *Server) handleSwitchCluster(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.kafka.AddOrSwitchCluster(profile); err != nil {
 		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.kafka.ListClusters())
+}
+
+func (s *Server) handleDeleteCluster(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.kafka.DeleteCluster(id); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.kafka.ListClusters())
@@ -101,8 +138,11 @@ func (s *Server) handleListSchemas(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, code, fmt.Errorf("schema registry returned HTTP %d", code))
 		return
 	}
-	var subjects []string
+	subjects := []string{}
 	_ = json.Unmarshal(data, &subjects)
+	if subjects == nil {
+		subjects = []string{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"configured": true, "subjects": subjects})
 }
 

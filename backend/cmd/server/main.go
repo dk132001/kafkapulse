@@ -6,31 +6,48 @@ import (
 	"time"
 
 	"github.com/kafkapulse/backend/internal/ai"
+	"github.com/kafkapulse/backend/internal/alerts"
 	"github.com/kafkapulse/backend/internal/api"
+	"github.com/kafkapulse/backend/internal/auth"
 	"github.com/kafkapulse/backend/internal/config"
 	"github.com/kafkapulse/backend/internal/kafka"
 	"github.com/kafkapulse/backend/internal/mcp"
+	"github.com/kafkapulse/backend/internal/metrics"
 )
 
 func main() {
 	cfg := config.Load()
 
-	kafkaSvc, err := kafka.NewService(cfg.KafkaBrokers, cfg.ClusterName, kafka.SecurityConfig{
-		Protocol:      cfg.SecurityProtocol,
-		SASLMechanism: cfg.SASLMechanism,
-		Username:      cfg.SASLUsername,
-		Password:      cfg.SASLPassword,
-		TLSSkipVerify: cfg.TLSSkipVerify,
-	})
+	store := kafka.NewClusterStore(cfg.ClustersFile)
+	kafkaSvc, err := kafka.NewServiceWithStore(cfg.KafkaBrokers, cfg.ClusterName, kafka.SecurityConfig{
+		Protocol:          cfg.SecurityProtocol,
+		SASLMechanism:     cfg.SASLMechanism,
+		Username:          cfg.SASLUsername,
+		Password:          cfg.SASLPassword,
+		TLSSkipVerify:     cfg.TLSSkipVerify,
+		AWSRegion:         cfg.AWSRegion,
+		AWSProfile:        cfg.AWSProfile,
+		AWSRoleARN:        cfg.AWSRoleARN,
+		OAuthTokenURL:     cfg.OAuthTokenURL,
+		OAuthClientID:     cfg.OAuthClientID,
+		OAuthClientSecret: cfg.OAuthClientSecret,
+		OAuthScope:        cfg.OAuthScope,
+	}, cfg.SchemaRegistryURL, cfg.KafkaConnectURL, store)
 	if err != nil {
 		log.Fatalf("failed to initialize kafka client: %v", err)
 	}
 	defer kafkaSvc.Close()
-	kafkaSvc.SetEcosystemURLs(cfg.SchemaRegistryURL, cfg.KafkaConnectURL)
 
 	aiSvc := ai.NewService(cfg)
-	mcpSrv := mcp.NewServer(cfg, kafkaSvc)
-	handler := api.NewRouter(cfg, kafkaSvc, aiSvc, mcpSrv)
+	auditLog := auth.NewAuditLogger(cfg.AuditLogFile)
+	verifier := auth.NewVerifier(cfg)
+	mcpSrv := mcp.NewServer(cfg, kafkaSvc, auditLog)
+	alertMgr := alerts.NewManager(cfg.AlertsFile)
+	metricsCol := metrics.NewCollector(kafkaSvc, 5*time.Second)
+	metricsCol.SetEvaluator(alertMgr.Evaluate)
+	metricsCol.Start()
+	defer metricsCol.Stop()
+	handler := api.NewRouter(cfg, kafkaSvc, aiSvc, mcpSrv, verifier, auditLog, metricsCol, alertMgr)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,

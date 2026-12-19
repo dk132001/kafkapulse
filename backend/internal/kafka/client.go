@@ -30,6 +30,7 @@ type Service struct {
 	kafkaConnectURL   string
 	profiles          []ClusterProfile
 	activeID          string
+	store             *ClusterStore
 	client            *kgo.Client
 	admin             *kadm.Client
 }
@@ -49,6 +50,8 @@ type ClusterOverview struct {
 	InternalTopicCount      int          `json:"internalTopicCount"`
 	PartitionCount          int          `json:"partitionCount"`
 	UnderReplicatedCount    int          `json:"underReplicatedCount"`
+	OfflinePartitionCount   int          `json:"offlinePartitionCount"`
+	ActiveControllerCount   int          `json:"activeControllerCount"`
 	ConsumerGroupCount      int          `json:"consumerGroupCount"`
 	TotalConsumerLag        int64        `json:"totalConsumerLag"`
 	Connected               bool         `json:"connected"`
@@ -108,7 +111,49 @@ type ConsumerGroupSummary struct {
 }
 
 func NewService(brokers []string, clusterName string, sec SecurityConfig) (*Service, error) {
-	opts, err := buildKgoOpts(brokers, sec)
+	return NewServiceWithStore(brokers, clusterName, sec, "", "", nil)
+}
+
+func NewServiceWithStore(brokers []string, clusterName string, sec SecurityConfig, schemaRegistryURL, kafkaConnectURL string, store *ClusterStore) (*Service, error) {
+	defaultProfile := ClusterProfile{
+		ID:                "default",
+		Name:              clusterName,
+		Brokers:           brokers,
+		Security:          sec,
+		SchemaRegistryURL: schemaRegistryURL,
+		KafkaConnectURL:   kafkaConnectURL,
+		Active:            true,
+	}
+
+	profiles := []ClusterProfile{defaultProfile}
+	activeID := "default"
+	activeProfile := defaultProfile
+
+	if store != nil {
+		savedActive, savedProfiles, err := store.Load()
+		if err == nil && len(savedProfiles) > 0 {
+			profiles = savedProfiles
+			hasDefault := false
+			for _, p := range profiles {
+				if p.ID == "default" {
+					hasDefault = true
+				}
+				if p.ID == savedActive {
+					activeProfile = p
+					activeID = p.ID
+				}
+			}
+			if !hasDefault {
+				profiles = append([]ClusterProfile{defaultProfile}, profiles...)
+			}
+			if activeID == "" {
+				activeID = profiles[0].ID
+				activeProfile = profiles[0]
+			}
+		}
+	}
+
+	opts, err := buildKgoOpts(activeProfile.Brokers, activeProfile.Security)
 	if err != nil {
 		return nil, err
 	}
@@ -116,23 +161,27 @@ func NewService(brokers []string, clusterName string, sec SecurityConfig) (*Serv
 	if err != nil {
 		return nil, fmt.Errorf("create kafka client: %w", err)
 	}
-	return &Service{
-		brokers:     brokers,
-		security:    sec,
-		clusterName: clusterName,
-		activeID:    "default",
-		profiles: []ClusterProfile{
-			{
-				ID:       "default",
-				Name:     clusterName,
-				Brokers:  brokers,
-				Security: sec,
-				Active:   true,
-			},
-		},
-		client: client,
-		admin:  kadm.NewClient(client),
-	}, nil
+
+	for i := range profiles {
+		profiles[i].Active = profiles[i].ID == activeID
+	}
+
+	svc := &Service{
+		brokers:           activeProfile.Brokers,
+		security:          activeProfile.Security,
+		clusterName:       activeProfile.Name,
+		schemaRegistryURL: activeProfile.SchemaRegistryURL,
+		kafkaConnectURL:   activeProfile.KafkaConnectURL,
+		profiles:          profiles,
+		activeID:          activeID,
+		store:             store,
+		client:            client,
+		admin:             kadm.NewClient(client),
+	}
+	if store != nil {
+		_ = store.Save(svc.activeID, svc.profiles)
+	}
+	return svc, nil
 }
 
 func (s *Service) Close() {
@@ -147,6 +196,7 @@ func (s *Service) ClusterOverview(ctx context.Context) ClusterOverview {
 
 	overview := ClusterOverview{
 		ClusterName: s.clusterName,
+		Brokers:     []BrokerInfo{},
 	}
 
 	meta, err := s.admin.Metadata(ctx)
@@ -156,6 +206,9 @@ func (s *Service) ClusterOverview(ctx context.Context) ClusterOverview {
 	}
 	overview.Connected = true
 	overview.ControllerID = meta.Controller
+	if meta.Controller >= 0 {
+		overview.ActiveControllerCount = 1
+	}
 
 	for _, b := range meta.Brokers {
 		rack := ""
@@ -178,6 +231,9 @@ func (s *Service) ClusterOverview(ctx context.Context) ClusterOverview {
 		}
 		for _, p := range t.Partitions {
 			overview.PartitionCount++
+			if p.Leader < 0 {
+				overview.OfflinePartitionCount++
+			}
 			if len(p.ISR) < len(p.Replicas) {
 				overview.UnderReplicatedCount++
 			}
@@ -396,7 +452,7 @@ func (s *Service) BrowseMessages(ctx context.Context, topic string, limit int, f
 	}
 	defer consumer.Close()
 
-	var records []MessageRecord
+	records := []MessageRecord{}
 	pollCtx, pollCancel := context.WithTimeout(ctx, 3*time.Second)
 	defer pollCancel()
 

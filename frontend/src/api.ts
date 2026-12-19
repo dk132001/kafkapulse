@@ -1,5 +1,13 @@
+import { getValidAccessToken } from "./auth";
 import type {
   ACLSummary,
+  AlertChannelsConfig,
+  AlertConfigResponse,
+  AlertEvent,
+  AlertHistoryResponse,
+  AlertRule,
+  AuditEntry,
+  AuthConfig,
   ClusterOverview,
   ClusterProfile,
   ConsumerGroupSummary,
@@ -7,14 +15,30 @@ import type {
   InsightResponse,
   MCPTool,
   MessageRecord,
+  MetricsResponse,
+  Principal,
   TopicDetail,
   TopicSummary,
 } from "./types";
 
+let cachedAuthConfig: AuthConfig | undefined;
+
+export function setAuthConfigCache(cfg: AuthConfig) {
+  cachedAuthConfig = cfg;
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const token = await getValidAccessToken(cachedAuthConfig);
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(init?.headers as Record<string, string> | undefined),
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
   const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
     ...init,
+    headers,
   });
   const data = await res.json();
   if (!res.ok) {
@@ -23,13 +47,26 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export async function buildTailUrl(topic: string): Promise<string> {
+  const base = `/api/topics/${encodeURIComponent(topic)}/tail`;
+  const token = await getValidAccessToken(cachedAuthConfig);
+  return token ? `${base}?access_token=${encodeURIComponent(token)}` : base;
+}
+
 export const api = {
+  authConfig: () => request<AuthConfig>("/api/auth/config"),
+  authMe: () => request<Principal>("/api/auth/me"),
+  auditLog: (limit = 50) => request<AuditEntry[]>(`/api/audit?limit=${limit}`),
   overview: () => request<ClusterOverview>("/api/overview"),
   listClusters: () => request<ClusterProfile[]>("/api/clusters"),
   switchCluster: (profile: Omit<ClusterProfile, "active">) =>
     request<ClusterProfile[]>("/api/clusters", {
       method: "POST",
       body: JSON.stringify(profile),
+    }),
+  deleteCluster: (id: string) =>
+    request<ClusterProfile[]>(`/api/clusters/${encodeURIComponent(id)}`, {
+      method: "DELETE",
     }),
   diagnostics: (brokers: string[]) =>
     request<DiagnosticResult[]>("/api/diagnostics", {
@@ -109,4 +146,26 @@ export const api = {
     }),
   mcpTools: () =>
     request<{ readOnly: boolean; tools: MCPTool[] }>("/mcp/tools"),
+  metrics: () => request<MetricsResponse>("/api/metrics"),
+  alertsConfig: () => request<AlertConfigResponse>("/api/alerts/config"),
+  updateAlertChannels: (channels: AlertChannelsConfig) =>
+    request<AlertConfigResponse>("/api/alerts/config", {
+      method: "PUT",
+      body: JSON.stringify(channels),
+    }),
+  upsertAlertRule: (rule: AlertRule) =>
+    request<AlertRule>("/api/alerts/rules", {
+      method: "POST",
+      body: JSON.stringify(rule),
+    }),
+  deleteAlertRule: (id: string) =>
+    request<{ deleted: string }>(`/api/alerts/rules/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  alertsHistory: () => request<AlertHistoryResponse>("/api/alerts/history"),
+  sendTestAlert: (channel: "slack" | "teams" | "email" | "all") =>
+    request<AlertEvent>("/api/alerts/test", {
+      method: "POST",
+      body: JSON.stringify({ channel }),
+    }),
 };

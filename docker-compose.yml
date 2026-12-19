@@ -31,10 +31,18 @@ services:
     container_name: kafkapulse-backend
     ports:
       - "8080:8080"
+    volumes:
+      - ./data:/app/data
     environment:
       KAFKA_BROKERS: kafka:29092
       CLUSTER_NAME: local-kraft
       PORT: "8080"
+      CLUSTERS_FILE: /app/data/clusters.json
+      AUDIT_LOG_FILE: /app/data/audit.jsonl
+      AUTH_ENABLED: ${AUTH_ENABLED:-false}
+      KEYCLOAK_ISSUER_URL: ${KEYCLOAK_ISSUER_URL:-http://localhost:8180/realms/kafkapulse}
+      KEYCLOAK_JWKS_URL: ${KEYCLOAK_JWKS_URL:-http://keycloak:8080/realms/kafkapulse/protocol/openid-connect/certs}
+      KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-kafkapulse-ui}
       AI_BASE_URL: ${AI_BASE_URL:-http://host.docker.internal:11434/v1}
       AI_API_KEY: ${AI_API_KEY:-}
       AI_MODEL: ${AI_MODEL:-llama3.2}
@@ -43,3 +51,16 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.1
+    container_name: kafkapulse-keycloak
+    profiles: ["auth"]
+    command: ["start-dev", "--import-realm"]
+    ports:
+      - "8180:8080"
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro

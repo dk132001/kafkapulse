@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="940" viewBox="0 0 1440 940">
+<title>KafkaPulse architecture</title>
+<desc>Browser and agent clients use a Go backend that connects to Kafka, local files and optional services. A separate footer lists proposed additions.</desc>
+<rect width="1440" height="940" fill="#11161d"/>
+<g font-family="Segoe UI, Arial, sans-serif">
+<text x="48" y="70" font-size="46" fill="#f4f7fc" font-weight="700">KafkaPulse</text>
+<text x="316" y="70" font-size="40" fill="#bac8d8" font-weight="400">System architecture</text>
+<text x="1180" y="63" font-size="18" fill="#85e1c4" font-weight="700">CURRENT SYSTEM</text>
+<text x="48" y="119" font-size="23" fill="#bac8d8" font-weight="400">The Go server handles Kafka access for both the web console and AI agents.</text>
+<text x="48" y="184" font-size="18" fill="#8bd3ff" font-weight="700">01    CLIENTS</text>
+<text x="434" y="184" font-size="18" fill="#8bd3ff" font-weight="700">02    GO BACKEND    /    PORT 8080</text>
+<text x="1010" y="184" font-size="18" fill="#8bd3ff" font-weight="700">03    DATA AND SERVICES</text>
+<rect x="434" y="208" width="486" height="530" rx="16" fill="#172531" stroke="#5284a4" stroke-width="1.6"/>
+<text x="464" y="266" font-size="26" fill="#f4f7fc" font-weight="650">Access control</text>
+<text x="464" y="301" font-size="20" fill="#bac8d8" font-weight="400">Optional Keycloak sign-in · Roles · Audit</text>
+<path d="M464 329 H890 V329" fill="none" stroke="#2b4152" stroke-width="3"/>
+<text x="464" y="380" font-size="26" fill="#f4f7fc" font-weight="650">Kafka operations</text>
+<text x="464" y="415" font-size="20" fill="#bac8d8" font-weight="400">Browse, produce and stream messages</text>
+<path d="M464 443 H890 V443" fill="none" stroke="#2b4152" stroke-width="3"/>
+<text x="464" y="494" font-size="26" fill="#f4f7fc" font-weight="650">Monitoring and alerts</text>
+<text x="464" y="529" font-size="20" fill="#bac8d8" font-weight="400">Poll every 5 s · Track lag and backpressure</text>
+<path d="M464 557 H890 V557" fill="none" stroke="#2b4152" stroke-width="3"/>
+<text x="464" y="608" font-size="26" fill="#f4f7fc" font-weight="650">AI insights</text>
+<text x="464" y="643" font-size="20" fill="#bac8d8" font-weight="400">Redact sensitive data · Analyze locally</text>
+<path d="M464 671 H890 V671" fill="none" stroke="#2b4152" stroke-width="3"/>
+<text x="464" y="711" font-size="19" fill="#8bd3ff" font-weight="600">One Go process  /  franz-go Kafka client</text>
+<rect x="48" y="228" width="300" height="164" rx="16" fill="#1c2632" stroke="#354353" stroke-width="1.6"/>
+<text x="71" y="268" font-size="24" fill="#8bd3ff" font-weight="650">Web console</text>
+<text x="71" y="303" font-size="19" fill="#bac8d8" font-weight="400">React in the browser</text>
+<text x="71" y="332" font-size="19" fill="#bac8d8" font-weight="400">REST requests via /api</text>
+<text x="71" y="361" font-size="19" fill="#bac8d8" font-weight="400">Live messages via SSE</text>
+<rect x="48" y="438" width="300" height="164" rx="16" fill="#1c2632" stroke="#354353" stroke-width="1.6"/>
+<text x="71" y="478" font-size="24" fill="#8bd3ff" font-weight="650">AI agents</text>
+<text x="71" y="513" font-size="19" fill="#bac8d8" font-weight="400">MCP tools via /mcp</text>
+<text x="71" y="542" font-size="19" fill="#bac8d8" font-weight="400">JSON-RPC over HTTP</text>
+<text x="71" y="571" font-size="19" fill="#bac8d8" font-weight="400">Read-only by default</text>
+<path d="M348 310 H434 V310" fill="none" stroke="#8bd3ff" stroke-width="3"/>
+<circle cx="348" cy="310" r="5" fill="#8bd3ff"/>
+<circle cx="434" cy="310" r="5" fill="#8bd3ff"/>
+<path d="M348 520 H434 V520" fill="none" stroke="#8bd3ff" stroke-width="3"/>
+<circle cx="348" cy="520" r="5" fill="#8bd3ff"/>
+<circle cx="434" cy="520" r="5" fill="#8bd3ff"/>
+<rect x="1010" y="208" width="382" height="125" rx="16" fill="#1c2632" stroke="#354353" stroke-width="1.6"/>
+<text x="1033" y="248" font-size="24" fill="#85e1c4" font-weight="650">Kafka cluster</text>
+<text x="1033" y="283" font-size="19" fill="#bac8d8" font-weight="400">Topics, partitions and messages</text>
+<text x="1033" y="312" font-size="19" fill="#bac8d8" font-weight="400">Consumer groups and offsets</text>
+<rect x="1010" y="351" width="382" height="125" rx="16" fill="#1c2632" stroke="#354353" stroke-width="1.6"/>
+<text x="1033" y="391" font-size="24" fill="#85e1c4" font-weight="650">Local files</text>
+<text x="1033" y="426" font-size="19" fill="#bac8d8" font-weight="400">Cluster profiles and alert settings</text>
+<text x="1033" y="455" font-size="19" fill="#bac8d8" font-weight="400">JSONL audit log</text>
+<rect x="1010" y="494" width="382" height="244" rx="16" fill="#1c2632" stroke="#354353" stroke-width="1.6"/>
+<text x="1033" y="534" font-size="24" fill="#85e1c4" font-weight="650">Optional integrations</text>
+<text x="1033" y="569" font-size="19" fill="#bac8d8" font-weight="400">Keycloak for identity</text>
+<text x="1033" y="598" font-size="19" fill="#bac8d8" font-weight="400">Schema Registry and Connect</text>
+<text x="1033" y="627" font-size="19" fill="#bac8d8" font-weight="400">Prometheus scrapes metrics</text>
+<text x="1033" y="656" font-size="19" fill="#bac8d8" font-weight="400">Slack, Teams and SMTP alerts</text>
+<text x="1033" y="685" font-size="19" fill="#bac8d8" font-weight="400">OpenAI-compatible AI provider</text>
+<path d="M920 270 H1010 V270" fill="none" stroke="#85e1c4" stroke-width="3"/>
+<circle cx="920" cy="270" r="5" fill="#85e1c4"/>
+<circle cx="1010" cy="270" r="5" fill="#85e1c4"/>
+<path d="M920 414 H1010 V414" fill="none" stroke="#85e1c4" stroke-width="3"/>
+<circle cx="920" cy="414" r="5" fill="#85e1c4"/>
+<circle cx="1010" cy="414" r="5" fill="#85e1c4"/>
+<path d="M920 616 H1010 V616" fill="none" stroke="#85e1c4" stroke-width="3"/>
+<circle cx="920" cy="616" r="5" fill="#85e1c4"/>
+<circle cx="1010" cy="616" r="5" fill="#85e1c4"/>
+<text x="48" y="667" font-size="19" fill="#bac8d8" font-weight="400">SSE streams live updates</text>
+<text x="48" y="695" font-size="19" fill="#bac8d8" font-weight="400">from the server to the browser.</text>
+<rect x="48" y="780" width="1344" height="122" rx="16" fill="#29241e" stroke="#87683e" stroke-width="1.6"/>
+<text x="74" y="828" font-size="19" fill="#ffbe61" font-weight="700">PROPOSED</text>
+<text x="74" y="862" font-size="20" fill="#f4f7fc" font-weight="600">Deployment options</text>
+<text x="345" y="828" font-size="23" fill="#ffbe61" font-weight="600">Single executable</text>
+<text x="345" y="862" font-size="19" fill="#f4f7fc" font-weight="400">Bundle the React UI with Go</text>
+<text x="716" y="828" font-size="23" fill="#ffbe61" font-weight="600">Kubernetes</text>
+<text x="716" y="862" font-size="19" fill="#f4f7fc" font-weight="400">Package with Helm</text>
+<text x="1024" y="828" font-size="23" fill="#ffbe61" font-weight="600">Multiple replicas</text>
+<text x="1024" y="862" font-size="19" fill="#f4f7fc" font-weight="400">Shared database + coordination</text>
+</g>
+</svg>

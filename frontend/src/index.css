@@ -96,6 +96,58 @@
   border-radius: var(--radius-card);
 }
 
+.bento-tile {
+  background: linear-gradient(160deg, oklch(22.5% 0.01 250), oklch(19% 0.008 250));
+  border: 1px solid var(--color-rule);
+  border-radius: 14px;
+  transition: border-color var(--dur-short) ease-out, transform var(--dur-short) ease-out;
+}
+.bento-tile:hover {
+  border-color: var(--color-rule-2);
+}
+
+.bento-tile-accent {
+  background: radial-gradient(circle at top right, oklch(30% 0.07 80 / 0.45), transparent 60%),
+    linear-gradient(160deg, oklch(22.5% 0.01 250), oklch(18.5% 0.008 250));
+  border: 1px solid oklch(42% 0.06 80 / 0.65);
+  border-radius: 14px;
+}
+
+.bento-tile-cool {
+  background: radial-gradient(circle at top right, oklch(30% 0.07 245 / 0.4), transparent 60%),
+    linear-gradient(160deg, oklch(22.5% 0.01 250), oklch(18.5% 0.008 250));
+  border: 1px solid oklch(42% 0.05 245 / 0.55);
+  border-radius: 14px;
+}
+
+.bento-tile-bad {
+  background: radial-gradient(circle at top right, oklch(30% 0.09 25 / 0.5), transparent 60%),
+    linear-gradient(160deg, oklch(22.5% 0.01 250), oklch(18.5% 0.008 250));
+  border: 1px solid oklch(45% 0.09 25 / 0.7);
+  border-radius: 14px;
+}
+
+.spotlight-tile {
+  position: relative;
+  overflow: hidden;
+}
+.spotlight-tile::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 220ms ease-out;
+  background: radial-gradient(
+    260px circle at var(--mx, 50%) var(--my, 50%),
+    oklch(77% 0.12 245 / 0.11),
+    transparent 65%
+  );
+}
+.spotlight-tile:hover::before {
+  opacity: 1;
+}
+
 .surface-well {
   background-color: var(--color-paper-3);
   border: 1px solid var(--color-rule);

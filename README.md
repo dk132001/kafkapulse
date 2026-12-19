@@ -1,42 +1,50 @@
-# KafkaPulse — Modern AI-Native Kafka UI & MCP Server
+# KafkaPulse — Modern AI-Native Kafka UI, Monitoring & MCP Server
 
 A fast, vendor-neutral rebuild of `provectus/kafka-ui` built for the AI era:
 
-- **Go (`franz-go`) Backend**: Single static binary, millisecond startup, minimal RAM, native Kafka protocol (KRaft & ZooKeeper-free ready), zero JVM overhead.
-- **Built-in MCP Server** (`/mcp`): Model Context Protocol endpoint (JSON-RPC over HTTP + stdio) so IDE/incident agents can inspect clusters, topics, consumer lag, and schemas safely.
-- **Vendor-Neutral AI Layer**: Works with **any OpenAI-compatible API** (OpenAI, Ollama, vLLM, LM Studio, LiteLLM, Azure, Anthropic/Gemini via proxy) with built-in **PII redaction** before payloads leave your network.
-- **Modern React + Vite + TypeScript UI**: Virtualized message browser, SSE live tailing, `Cmd+K` command palette, cluster/lag insights, and an AI Copilot drawer.
-- **No Vendor Lock-in**: Apache-2.0 style clean architecture, standard Kafka + Schema Registry + OpenAI-compatible protocols, single `docker-compose.yml` for local dev.
+- **Go (`franz-go`) Backend**: Single static binary (`CGO_ENABLED=0`), native Kafka protocol (KRaft ready), zero JVM overhead.
+- **Kafka Monitoring & Backpressure**: Real-time 5-second telemetry collector, composite backpressure index (`0–100`), active controllers, offline partitions, ISR health %, lag velocity & estimated lag duration (s), broker RTT latency, partition skew, and Prometheus exposition endpoint (`/api/metrics/prometheus`).
+- **Multi-Channel Alerting**: Configurable alert rules with cooldown deduplication, active/history tracking, and real test delivery to **Slack**, **Microsoft Teams**, and **Email (SMTP)**.
+- **Enterprise Auth & Persistence**: Persistent `clusters.json` profiles, **Keycloak OIDC/PKCE SSO + RBAC** (`viewer`, `operator`, `admin`), JSONL audit log, `AWS_MSK_IAM`, and `OAUTHBEARER`.
+- **Built-in MCP Server (`/mcp`)**: JSON-RPC 2.0 endpoint for IDE/incident agents with `MCP_READ_ONLY=true` guardrail and RBAC/audit integration.
+- **Vendor-Neutral AI Layer**: Works with any OpenAI-compatible API (Ollama, vLLM, LiteLLM, OpenAI) with built-in **PII redaction** and an offline heuristic analyzer fallback.
+- **Bento UI + Vector-Inspired Motion**: Asymmetrical dark-graphite bento dashboard, animated backpressure gauge, 5m sparklines, floating pill nav, pointer-follow spotlight tiles, spring toggles, segmented controls, and an enhanced `Cmd+K` command bar.
 
 ## Quick Start
 
-### 1. Start a local Kafka (KRaft) cluster
-```bash
-docker compose up -d kafka
-```
-
-### 2. Run Backend (Go 1.23+ or Docker)
-```bash
+### Option 1: Zero-Docker Local Dev (Pure-Go Kafka Broker)
+No Docker or JVM required — uses `franz-go/pkg/kfake` plus local Schema Registry (`:8081`) and Connect (`:8083`) mocks:
+```powershell
+# 1. Dev Kafka cluster (3 brokers on :9092-:9094)
 cd backend
-go run ./cmd/server
-```
-Or build & run everything via Docker:
-```bash
-docker compose up --build
-```
+go run ./cmd/devbroker
 
-### 3. Run Frontend (Dev)
-```bash
+# 2. Go backend (:8080)
+cd backend
+$env:SCHEMA_REGISTRY_URL="http://127.0.0.1:8081"
+$env:KAFKA_CONNECT_URL="http://127.0.0.1:8083"
+go run ./cmd/server
+
+# 3. Frontend (http://127.0.0.1:5173/)
 cd frontend
 pnpm install
-pnpm dev
+pnpm dev --host 127.0.0.1 --port 5173
+```
+
+### Option 2: Docker Compose
+```bash
+docker compose up --build -d
+# Optional with Keycloak SSO + RBAC:
+AUTH_ENABLED=true docker compose --profile auth up --build -d
 ```
 
 ## Configuration
 
-Copy `.env.example` to `.env` or edit `config.yaml`:
-- `KAFKA_BROKERS`: Comma-separated bootstrap servers (default `localhost:9092`)
-- `AI_BASE_URL`: OpenAI-compatible base URL (e.g. `http://localhost:11434/v1` for Ollama, `https://api.openai.com/v1`, etc.)
-- `AI_API_KEY`: API key (optional for local Ollama/vLLM)
-- `AI_MODEL`: Model name (e.g. `llama3.2`, `gpt-4o-mini`, `qwen2.5-coder`)
-- `MCP_READ_ONLY`: `true` by default to prevent destructive agent actions
+Copy `.env.example` to `.env`:
+- **Kafka:** `KAFKA_BROKERS`, `CLUSTER_NAME`, `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM` (`PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`, `AWS_MSK_IAM`, `OAUTHBEARER`), `KAFKA_AWS_*`, `KAFKA_OAUTH_*`
+- **Persistence:** `CLUSTERS_FILE` (`data/clusters.json`), `AUDIT_LOG_FILE` (`data/audit.jsonl`), `ALERTS_FILE` (`data/alerts.json`)
+- **Keycloak RBAC:** `AUTH_ENABLED` (`false` by default), `KEYCLOAK_ISSUER_URL`, `KEYCLOAK_CLIENT_ID`, `KEYCLOAK_JWKS_URL`, `KEYCLOAK_AUDIENCE`
+- **Ecosystem:** `SCHEMA_REGISTRY_URL`, `KAFKA_CONNECT_URL`
+- **AI & MCP:** `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, `AI_PII_REDACTION`, `MCP_READ_ONLY`
+
+For full architecture, API routes, and AI coding-agent context, see [HANDOFF.md](HANDOFF.md) and [AGENTS.md](AGENTS.md).

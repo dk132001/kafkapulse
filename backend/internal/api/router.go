@@ -7,53 +7,149 @@ import (
 	"strconv"
 
 	"github.com/kafkapulse/backend/internal/ai"
+	"github.com/kafkapulse/backend/internal/alerts"
+	"github.com/kafkapulse/backend/internal/auth"
 	"github.com/kafkapulse/backend/internal/config"
 	"github.com/kafkapulse/backend/internal/kafka"
 	"github.com/kafkapulse/backend/internal/mcp"
+	"github.com/kafkapulse/backend/internal/metrics"
 )
 
 type Server struct {
-	cfg   config.Config
-	kafka *kafka.Service
-	ai    *ai.Service
-	mcp   *mcp.Server
+	cfg      config.Config
+	kafka    *kafka.Service
+	ai       *ai.Service
+	mcp      *mcp.Server
+	verifier *auth.Verifier
+	audit    *auth.AuditLogger
+	metrics  *metrics.Collector
+	alerts   *alerts.Manager
 }
 
-func NewRouter(cfg config.Config, k *kafka.Service, a *ai.Service, m *mcp.Server) http.Handler {
-	s := &Server{cfg: cfg, kafka: k, ai: a, mcp: m}
+func NewRouter(cfg config.Config, k *kafka.Service, a *ai.Service, m *mcp.Server, verifier *auth.Verifier, audit *auth.AuditLogger, mc *metrics.Collector, am *alerts.Manager) http.Handler {
+	s := &Server{
+		cfg:      cfg,
+		kafka:    k,
+		ai:       a,
+		mcp:      m,
+		verifier: verifier,
+		audit:    audit,
+		metrics:  mc,
+		alerts:   am,
+	}
 
 	mux := http.NewServeMux()
+	// Public bootstrap endpoints
 	mux.HandleFunc("GET /api/health", s.handleHealth)
-	mux.HandleFunc("GET /api/overview", s.handleOverview)
-	mux.HandleFunc("GET /api/clusters", s.handleListClusters)
-	mux.HandleFunc("POST /api/clusters", s.handleSwitchCluster)
-	mux.HandleFunc("POST /api/diagnostics", s.handleDiagnostics)
-	mux.HandleFunc("GET /api/topics", s.handleListTopics)
-	mux.HandleFunc("POST /api/topics", s.handleCreateTopic)
-	mux.HandleFunc("GET /api/topics/{name}", s.handleDescribeTopic)
-	mux.HandleFunc("DELETE /api/topics/{name}", s.handleDeleteTopic)
-	mux.HandleFunc("GET /api/topics/{name}/messages", s.handleBrowseMessages)
-	mux.HandleFunc("GET /api/topics/{name}/tail", s.handleTailMessages)
-	mux.HandleFunc("POST /api/topics/{name}/produce", s.handleProduceMessage)
-	mux.HandleFunc("GET /api/consumer-groups", s.handleConsumerGroups)
-	mux.HandleFunc("POST /api/consumer-groups/{group}/reset", s.handleResetGroupOffsets)
-	mux.HandleFunc("DELETE /api/consumer-groups/{group}", s.handleDeleteGroup)
-	mux.HandleFunc("GET /api/acls", s.handleListACLs)
-	mux.HandleFunc("GET /api/schemas", s.handleListSchemas)
-	mux.HandleFunc("GET /api/schemas/{subject}", s.handleGetSchema)
-	mux.HandleFunc("GET /api/connect/connectors", s.handleListConnectors)
-	mux.HandleFunc("POST /api/connect/connectors/{name}/restart", s.handleRestartConnector)
-	mux.HandleFunc("POST /api/ai/insights", s.handleAIInsights)
-	mux.HandleFunc("POST /mcp", s.handleMCP)
-	mux.HandleFunc("GET /mcp/tools", s.handleMCPTools)
+	mux.HandleFunc("GET /api/auth/config", s.handleAuthConfig)
+
+	// Viewer+ endpoints
+	mux.HandleFunc("GET /api/auth/me", s.require(auth.RoleViewer, "", s.handleAuthMe))
+	mux.HandleFunc("GET /api/overview", s.require(auth.RoleViewer, "", s.handleOverview))
+	mux.HandleFunc("GET /api/clusters", s.require(auth.RoleViewer, "", s.handleListClusters))
+	mux.HandleFunc("GET /api/topics", s.require(auth.RoleViewer, "", s.handleListTopics))
+	mux.HandleFunc("GET /api/topics/{name}", s.require(auth.RoleViewer, "", s.handleDescribeTopic))
+	mux.HandleFunc("GET /api/topics/{name}/messages", s.require(auth.RoleViewer, "", s.handleBrowseMessages))
+	mux.HandleFunc("GET /api/topics/{name}/tail", s.require(auth.RoleViewer, "", s.handleTailMessages))
+	mux.HandleFunc("GET /api/consumer-groups", s.require(auth.RoleViewer, "", s.handleConsumerGroups))
+	mux.HandleFunc("GET /api/acls", s.require(auth.RoleViewer, "", s.handleListACLs))
+	mux.HandleFunc("GET /api/schemas", s.require(auth.RoleViewer, "", s.handleListSchemas))
+	mux.HandleFunc("GET /api/schemas/{subject}", s.require(auth.RoleViewer, "", s.handleGetSchema))
+	mux.HandleFunc("GET /api/connect/connectors", s.require(auth.RoleViewer, "", s.handleListConnectors))
+	mux.HandleFunc("POST /api/ai/insights", s.require(auth.RoleViewer, "ai_insights", s.handleAIInsights))
+	mux.HandleFunc("POST /mcp", s.require(auth.RoleViewer, "", s.handleMCP))
+	mux.HandleFunc("GET /mcp/tools", s.require(auth.RoleViewer, "", s.handleMCPTools))
+	mux.HandleFunc("GET /api/metrics", s.require(auth.RoleViewer, "", s.handleMetrics))
+	mux.HandleFunc("GET /api/metrics/prometheus", s.require(auth.RoleViewer, "", s.handleMetricsPrometheus))
+	mux.HandleFunc("GET /api/alerts/config", s.require(auth.RoleViewer, "", s.handleGetAlertsConfig))
+	mux.HandleFunc("GET /api/alerts/history", s.require(auth.RoleViewer, "", s.handleGetAlertsHistory))
+
+	// Operator+ endpoints
+	mux.HandleFunc("POST /api/diagnostics", s.require(auth.RoleOperator, "diagnostics", s.handleDiagnostics))
+	mux.HandleFunc("POST /api/topics/{name}/produce", s.require(auth.RoleOperator, "produce_message", s.handleProduceMessage))
+	mux.HandleFunc("POST /api/consumer-groups/{group}/reset", s.require(auth.RoleOperator, "reset_offsets", s.handleResetGroupOffsets))
+	mux.HandleFunc("POST /api/connect/connectors/{name}/restart", s.require(auth.RoleOperator, "restart_connector", s.handleRestartConnector))
+	mux.HandleFunc("POST /api/alerts/test", s.require(auth.RoleOperator, "test_alert", s.handleTestAlert))
+
+	// Admin endpoints
+	mux.HandleFunc("POST /api/clusters", s.require(auth.RoleAdmin, "switch_cluster", s.handleSwitchCluster))
+	mux.HandleFunc("DELETE /api/clusters/{id}", s.require(auth.RoleAdmin, "delete_cluster", s.handleDeleteCluster))
+	mux.HandleFunc("POST /api/topics", s.require(auth.RoleAdmin, "create_topic", s.handleCreateTopic))
+	mux.HandleFunc("DELETE /api/topics/{name}", s.require(auth.RoleAdmin, "delete_topic", s.handleDeleteTopic))
+	mux.HandleFunc("DELETE /api/consumer-groups/{group}", s.require(auth.RoleAdmin, "delete_group", s.handleDeleteGroup))
+	mux.HandleFunc("PUT /api/alerts/config", s.require(auth.RoleAdmin, "update_alert_channels", s.handleUpdateAlertsChannels))
+	mux.HandleFunc("POST /api/alerts/rules", s.require(auth.RoleAdmin, "upsert_alert_rule", s.handleUpsertAlertRule))
+	mux.HandleFunc("DELETE /api/alerts/rules/{id}", s.require(auth.RoleAdmin, "delete_alert_rule", s.handleDeleteAlertRule))
+	mux.HandleFunc("GET /api/audit", s.require(auth.RoleAdmin, "", s.handleAuditLog))
 
 	return withCORS(mux)
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *statusRecorder) Flush() {
+	if f, ok := sr.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (s *Server) require(minRole, auditAction string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, err := s.verifier.AuthenticateRequest(r)
+		if err != nil {
+			writeErr(w, http.StatusUnauthorized, err)
+			return
+		}
+		if s.verifier.Enabled() && !auth.HasRole(principal.EffectiveRole, minRole) {
+			if s.audit != nil && auditAction != "" {
+				s.audit.Record(auth.AuditEntry{
+					Actor:  principal.Username,
+					Role:   principal.EffectiveRole,
+					Method: r.Method,
+					Path:   r.URL.Path,
+					Action: auditAction,
+					Status: http.StatusForbidden,
+					Source: "rest",
+				})
+			}
+			writeErr(w, http.StatusForbidden, fmt.Errorf("role %q required (current: %q)", minRole, principal.EffectiveRole))
+			return
+		}
+
+		ctx := auth.WithPrincipal(r.Context(), principal)
+		r = r.WithContext(ctx)
+
+		if s.audit == nil || auditAction == "" {
+			next(w, r)
+			return
+		}
+
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next(rec, r)
+		s.audit.Record(auth.AuditEntry{
+			Actor:  principal.Username,
+			Role:   principal.EffectiveRole,
+			Method: r.Method,
+			Path:   r.URL.Path,
+			Action: auditAction,
+			Status: rec.status,
+			Source: "rest",
+		})
+	}
 }
 
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -66,9 +162,10 @@ func withCORS(next http.Handler) http.Handler {
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":      "ok",
-		"cluster":     s.cfg.ClusterName,
+		"cluster":     s.kafka.ActiveClusterName(),
 		"mcpReadOnly": s.cfg.MCPReadOnly,
 		"aiModel":     s.cfg.AIModel,
+		"authEnabled": s.cfg.AuthEnabled,
 	})
 }
 

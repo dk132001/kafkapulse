@@ -3,11 +3,18 @@ frontend/node_modules/
 frontend/dist/
 backend/kafkapulse-server
 
-# Environment & secrets
+# Environment, runtime data & secrets
 .env
 .env.local
+data/
+clusters.json
+audit.jsonl
+alerts.json
 
 # OS & editor files
 .DS_Store
 Thumbs.db
 *.log
+
+# TypeScript incremental build state
+*.tsbuildinfo
