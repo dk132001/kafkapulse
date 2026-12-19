@@ -1,0 +1,142 @@
+﻿<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KafkaPulse Academy · Order tracking</title>
+<style>
+*{box-sizing:border-box}
+body{background:#101418;color:#eff5f7;font:17px/1.55 system-ui;margin:auto;padding:4vw;max-width:1040px}
+a,small,b,output{color:#72d6ec}
+small,b,output,strong{font-family:monospace}
+header,label{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+header,details{border-bottom:1px solid #37434b;padding:16px 0}
+h1{font-size:clamp(36px,6vw,68px);line-height:1.05;letter-spacing:-.045em;margin:42px 0 16px}
+p{color:#bed0d9;max-width:72ch}
+section{margin:32px 0;padding:clamp(16px,3vw,32px);background:#192127;border:1px solid #344049;border-radius:18px}
+h2{margin:6px 0 14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:24px}
+input{width:100%;accent-color:#72d6ec;margin:10px 0 20px}
+aside{background:#101418;border-radius:12px;padding:20px}
+strong{display:block;font-size:40px;color:#ffbb62}
+button{background:#26333c;color:inherit;font:inherit;border:1px solid #52646f;border-radius:8px;padding:10px 15px;margin:4px 6px 4px 0;cursor:pointer}
+#step,button[aria-pressed=true]{background:#ffbb62;color:#101418}
+summary{cursor:pointer;font-weight:600}
+button:hover,summary:hover,:focus-visible{outline:2px solid #72d6ec;outline-offset:3px}
+svg{width:100%;display:block}
+li{padding:6px;color:#cedde4}
+</style>
+<header><a href="./index.html">← KafkaPulse</a><small>ACADEMY / PRODUCT OWNER</small></header>
+<main>
+<h1>Why are orders waiting?</h1>
+<p>Checkout sends an event for each order. Kafka stores these events in a named stream called a topic. A shipping service reads that stream. When shipping falls behind, customers wait for confirmation.</p>
+<section>
+<small>01 / OFFLINE SIMULATION</small>
+<h2>Explore consumer lag</h2>
+<p>Lag measures how far the reader’s saved position trails the end of the stream. KafkaPulse monitors lag on connected clusters. This exercise uses invented numbers and assumes each processed order immediately advances the saved position.</p>
+<div class="grid"><div>
+<label for="incoming">Checkout sends <output id="sent"></output></label>
+<input type="range" min="0" max="200" step="10" value="120" id="incoming">
+<label for="capacity">Shipping capacity <output id="readout"></output></label>
+<input type="range" min="0" max="200" step="10" value="80" id="capacity">
+<button id="step">Advance 10 seconds</button><button id="reset">Reset</button>
+<p>Try one step. Raise shipping to 160 orders/s and step again. What happens to the queue?</p>
+</div>
+<aside aria-live="polite"><small id="clock"></small><strong id="lag"></strong>
+<svg viewBox="0 0 320 90" aria-hidden="true"><path stroke="#344049" d="M0 10H320M0 47H320M0 84H320"/><polyline id="trend" fill="none" stroke="#ffbb62" stroke-width="3"/></svg>
+<small>Waiting orders · last 12 steps · auto scale</small>
+<p id="forecast"></p></aside></div>
+</section>
+<section><small>02 / KNOWLEDGE CHECK</small><h2>Make the call</h2><div id="quiz"></div></section>
+<section><small>03 / LEARNING PLAN</small><h2>30 days with KafkaPulse</h2>
+<p>Open a chapter and tackle one exercise each day. Use fictional orders and a test environment.</p>
+<div id="plan"></div></section>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+let waiting=0, seconds=0, points=[0]
+function render(advance=false){
+  const incoming=+el('incoming').value, capacity=+el('capacity').value
+  const gap=incoming-capacity
+  if(advance){
+    waiting=Math.max(0,waiting+gap*10)
+    seconds+=10
+    points=[...points,waiting].slice(-13)
+  }
+  el('sent').textContent=incoming+' orders/s'
+  el('readout').textContent=capacity+' orders/s'
+  el('clock').textContent='LAG AT '+seconds+' s'
+  el('lag').textContent=waiting.toLocaleString()+' orders'
+  el('trend').setAttribute('points',points.map((n,i)=>[i*320/Math.max(1,points.length-1),84-74*n/Math.max(1,...points)]).join(' '))
+  el('forecast').textContent=gap>0?'Adds '+gap+' waiting orders each second.':
+    !waiting?'Shipping can keep up.':gap===0?'Lag stays flat. Increase capacity to catch up.':
+    'At these rates, shipping catches up in about '+Math.ceil(waiting/-gap)+' seconds.'
+}
+for(const id of ['incoming','capacity']) el(id).oninput=()=>render()
+el('step').onclick=()=>render(true)
+el('reset').onclick=()=>{
+  waiting=seconds=0
+  points=[0]
+  el('incoming').value=120
+  el('capacity').value=80
+  render()
+}
+render()
+const questions=[
+ ['Starting empty, 120 arrive and 80 ship each second. How many wait after 10 seconds?',['40','400'],1,'The gap is 40 per second. Multiply by 10 to get 400.'],
+ ['With 400 waiting and 120 arriving each second, which capacity clears the queue?',['160/s','120/s'],0,'Matching arrivals holds lag steady. An extra 40 per second clears 400 in 10 seconds.'],
+ ['A teammate only needs to inspect lag. Which role fits?',['Admin','Viewer'],1,'Viewer allows observation while limiting changes.']
+]
+questions.forEach(([q,options,correct,why],i)=>{
+  const box=document.createElement('div')
+  box.innerHTML='<h3>'+(i+1)+'. '+q+'</h3>'+options.map(x=>'<button aria-pressed="false">'+x+'</button>').join('')+'<p role="status"></p>'
+  const buttons=box.querySelectorAll('button')
+  buttons.forEach((button,j)=>button.onclick=()=>{
+    buttons.forEach(b=>b.setAttribute('aria-pressed',String(b===button)))
+    box.lastElementChild.textContent=(j===correct?'Correct. ':'Try again. ')+why
+  })
+  el('quiz').append(box)
+})
+const chapters=[
+ ['Kafka basics',
+ 'Draw checkout → orders.events → shipping. Label the sender and reader.',
+ 'Write an order event with a fictional order ID and time.',
+ 'Split the topic into two lanes called partitions. Keep each order’s updates in one lane for ordering.',
+ 'Number events in each lane. These positions are called offsets.',
+ 'Give two shipping workers one lane each. Together they form a consumer group.',
+ 'Use the simulator to explain why steady lag can still mean delayed orders.'],
+ ['React and Go',
+ 'Sketch the lag card a support agent needs.',
+ 'Circle the reusable parts. React builds screens from pieces called components.',
+ 'List what changes when a slider moves. React calls this changing information state.',
+ 'Trace a dashboard request from React to the Go server and back.',
+ 'Explain how the Go server asks Kafka for offsets through its franz-go library.',
+ 'Sketch separate screens for zero lag and unavailable readings.'],
+ ['Security',
+ 'Draw how Keycloak confirms identity and the server checks a signed token.',
+ 'Assign viewer, operator and admin roles to three fictional teammates.',
+ 'Explain why the server must check permissions even with hidden buttons.',
+ 'Sketch a saved password indicator that never displays the secret.',
+ 'Plan a test that editing a cluster name preserves its password.',
+ 'Draft an audit entry with actor, action, time and result. Leave out credentials.'],
+ ['Deployment',
+ 'Draw the local setup with Vite serving React and Go handling API requests.',
+ 'Mark the in-memory demo broker. Predict what disappears on restart.',
+ 'List the frontend build and Go server as release items.',
+ 'Plan a staging check of /api/health and a separate test of Kafka connectivity.',
+ 'Choose an alert threshold and explain how a cooldown limits repeat messages.',
+ 'Rehearse restoring the previous release if dashboard readings fail.'],
+ ['Product ownership',
+ 'Interview a pretend support lead about delayed confirmations.',
+ 'Write a user story for spotting shipping delays before customers call.',
+ 'Define success using time to detect a growing queue.',
+ 'Write a test expecting 400 waiting orders after the first default step.',
+ 'Rank clearer lag labels and new alerts by customer impact and effort.',
+ 'Demo the recovery scenario. Explain one limitation and choose the next improvement.']
+]
+chapters.forEach(([title,...days],i)=>{
+  const chapter=document.createElement('details')
+  chapter.innerHTML='<summary><b>Days '+(6*i+1)+'–'+(6*i+6)+'</b> · '+title+'</summary><ol start="'+(6*i+1)+'">'+days.map(day=>'<li>'+day+'</li>').join('')+'</ol>'
+  el('plan').append(chapter)
+})
+</script>
+</html>
